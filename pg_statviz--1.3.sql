@@ -379,6 +379,8 @@ AS $$
         standbys AS (
             SELECT jsonb_agg(jsonb_build_object(
                 'application_name', application_name,
+                -- tells apart standbys that share an application_name
+                'client_addr', client_addr,
                 'state', state,
                 'sync_state', sync_state,
                 'lag_bytes', pg_wal_lsn_diff(pg_current_wal_lsn(), sent_lsn),
