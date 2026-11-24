@@ -9,17 +9,15 @@ __license__ = "PostgreSQL License"
 import argparse
 import getpass
 import logging
-import numpy
 from argh.decorators import arg
-from dateutil.parser import isoparse
 from matplotlib.pyplot import close as mpclose
 from pandas import DataFrame
-from pg_statviz.libs import plot
+from pg_statviz.libs import plot, snapshots
 from pg_statviz.libs.ai import (AI_HELP, AI_PROVIDERS,
                                 DEFAULT_AI_PROVIDER,
                                 run_chart_analysis)
 from pg_statviz.libs.dbconn import dbconn
-from pg_statviz.libs.html_report import finalize_module_report
+from pg_statviz.libs.html_report import finalize_module_report, output_prefix
 from pg_statviz.libs.info import getinfo, get_settings
 
 
@@ -58,12 +56,7 @@ def tuple(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
 
     _logger.info("Running tuple count analysis")
 
-    if daterange:
-        daterange = [isoparse(d) for d in daterange]
-        if daterange[0] > daterange[1]:
-            daterange = [daterange[1], daterange[0]]
-    else:
-        daterange = ['-infinity', 'now()']
+    daterange = snapshots.daterange(daterange)
 
     cur = conn.cursor()
     cur.execute("""SELECT tup_returned, tup_fetched, tup_inserted, tup_updated,
@@ -82,25 +75,16 @@ def tuple(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
                                    'autovacuum_work_mem',
                                    'vacuum_cost_delay',
                                    'vacuum_cost_limit'])
-    returned = [t['tup_returned'] for t in data]
-    fetched = [t['tup_fetched'] for t in data]
-    inserted = [t['tup_inserted'] for t in data]
-    updated = [t['tup_updated'] for t in data]
-    deleted = [t['tup_deleted'] for t in data]
-    tuplerates = list(tuplediff(data))
+    # Tuple counts and their rates in tuples/minute
+    tuples, tuplerates = {}, {}
+    for op in ('returned', 'fetched', 'inserted', 'updated', 'deleted'):
+        tuples[op] = [t[f'tup_{op}'] for t in data]
+        tuplerates[op] = [round(r * 60, 1)
+                          for r in snapshots.rates(data, tuples[op])]
 
     # Downsample if needed
-    tuple_frame = DataFrame(
-        data={'returned': returned,
-              'fetched': fetched,
-              'inserted': inserted,
-              'updated': updated,
-              'deleted': deleted},
-        index=tstamps, copy=False)
-    tuplerate_frame = DataFrame(
-        data=tuplerates,
-        columns=['returned', 'fetched', 'inserted', 'updated', 'deleted'],
-        index=tstamps, copy=False)
+    tuple_frame = DataFrame(data=tuples, index=tstamps, copy=False)
+    tuplerate_frame = DataFrame(data=tuplerates, index=tstamps, copy=False)
     if len(tstamps) > plot.MAX_POINTS:
         q = str(round(
             (tstamps[-1] - tstamps[0]).total_seconds() / plot.MAX_POINTS, 2))
@@ -136,10 +120,7 @@ def tuple(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
     plt.gcf().autofmt_xdate()
     fig.tight_layout()
 
-    outfile = f"""{
-        outputdir.rstrip("/") + "/" if outputdir
-        else ''}pg_statviz_{info['hostname']
-                            .replace("/", "-")}_{port}_tuple.png"""
+    outfile = f"{output_prefix(outputdir, info, port)}tuple.png"
     _logger.info(f"Saving {outfile}")
     plt.savefig(outfile)
     run_chart_analysis(
@@ -184,10 +165,7 @@ def tuple(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
     plt.gcf().autofmt_xdate()
     fig.tight_layout()
 
-    outfile = f"""{
-        outputdir.rstrip("/") + "/" if outputdir
-        else ''}pg_statviz_{info['hostname']
-                            .replace("/", "-")}_{port}_tuple_rate.png"""
+    outfile = f"{output_prefix(outputdir, info, port)}tuple_rate.png"
     _logger.info(f"Saving {outfile}")
     plt.savefig(outfile)
     run_chart_analysis(
@@ -206,27 +184,3 @@ def tuple(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
     finalize_module_report(outputdir, info, port, 'tuple',
                            report_sections)
     mpclose('all')
-
-
-# Tuple diff generator - yields 5-tuple list of the 5 rates in
-# tuples/minute
-def tuplediff(data):
-    yield (numpy.nan, numpy.nan, numpy.nan, numpy.nan, numpy.nan)
-    for i, item in enumerate(data):
-        if i + 1 < len(data):
-            if data[i + 1]['stats_reset'] == data[i]['stats_reset']:
-                m = (data[i + 1]['snapshot_tstamp']
-                     - data[i]['snapshot_tstamp']).total_seconds() / 60
-                yield (round((data[i + 1]['tup_returned']
-                              - data[i]['tup_returned']) / m, 1),
-                       round((data[i + 1]['tup_fetched']
-                              - data[i]['tup_fetched']) / m, 1),
-                       round((data[i + 1]['tup_inserted']
-                              - data[i]['tup_inserted']) / m, 1),
-                       round((data[i + 1]['tup_updated']
-                              - data[i]['tup_updated']) / m, 1),
-                       round((data[i + 1]['tup_deleted']
-                              - data[i]['tup_deleted']) / m, 1))
-            else:
-                yield (numpy.nan, numpy.nan, numpy.nan, numpy.nan,
-                       numpy.nan)

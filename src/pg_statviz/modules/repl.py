@@ -9,16 +9,17 @@ __license__ = "PostgreSQL License"
 import argparse
 import getpass
 import logging
+import numpy
 from argh.decorators import arg
-from dateutil.parser import isoparse
+from collections import Counter
 from matplotlib.pyplot import close as mpclose
 from pandas import DataFrame
-from pg_statviz.libs import plot
+from pg_statviz.libs import plot, snapshots
 from pg_statviz.libs.ai import (AI_HELP, AI_PROVIDERS,
                                 DEFAULT_AI_PROVIDER,
                                 run_chart_analysis)
 from pg_statviz.libs.dbconn import dbconn
-from pg_statviz.libs.html_report import finalize_module_report
+from pg_statviz.libs.html_report import finalize_module_report, output_prefix
 from pg_statviz.libs.info import getinfo, get_settings
 
 
@@ -57,12 +58,7 @@ def repl(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
 
     _logger.info("Running replication analysis")
 
-    if daterange:
-        daterange = [isoparse(d) for d in daterange]
-        if daterange[0] > daterange[1]:
-            daterange = [daterange[1], daterange[0]]
-    else:
-        daterange = ['-infinity', 'now()']
+    daterange = snapshots.daterange(daterange)
 
     # Retrieve the snapshots from DB
     cur = conn.cursor()
@@ -84,8 +80,22 @@ def repl(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
                                    'wal_keep_size',
                                    'idle_replication_slot_timeout'])
 
+    lags = calc_series(standby_lag, 'application_name', 'lag_bytes')
+    for sb, values in lags.items():
+        if numpy.isnan(values).any():
+            _logger.warning(f"Standbys named {sb} cannot be told apart in "
+                            "snapshots without their addresses, so their "
+                            "lag has gaps there")
+
+    # Leave out standbys that never lag and slots that never retain WAL
+    lags = {sb: values for sb, values in lags.items()
+            if numpy.nan_to_num(values).any()}
+    retention = calc_series(slot_stats, 'slot_name', 'wal_bytes')
+    retention = {slot: values for slot, values in retention.items()
+                 if any(values)}
+
     # Build flattened DataFrame for AI analysis
-    repl_df = build_repl_dataframe(standby_lag, slot_stats, tstamps)
+    repl_df = build_repl_dataframe(lags, retention, tstamps)
 
     report_sections = []
 
@@ -96,41 +106,7 @@ def repl(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
 
     # Plot Standby lag
     splt1.set_title("Standby replication lag")
-    # Determine all standbys
-    standbys = []
-    for sl in standby_lag:
-        if sl:
-            for s in sl:
-                if s['application_name'] not in standbys:
-                    standbys += s['application_name'],
-    # Plot lag for each standby
-    for sb in standbys:
-        lag_bytes = []
-        for sl in standby_lag:
-            if not sl:
-                lag_bytes += 0,
-            else:
-                found = False
-                for s in sl:
-                    if s['application_name'] == sb:
-                        lag_bytes += (s['lag_bytes']
-                                      if s['lag_bytes'] is not None
-                                      else 0),
-                        found = True
-                if not found:
-                    lag_bytes += 0,
-        if not all(c == 0 for c in lag_bytes):
-            # Downsample if needed
-            lag_frame = DataFrame(data={sb: lag_bytes}, index=tstamps,
-                                  copy=False)
-            if len(tstamps) > plot.MAX_POINTS:
-                q = str(round(
-                    (tstamps[-1] - tstamps[0]).total_seconds()
-                    / plot.MAX_POINTS, 2))
-                r = lag_frame.resample(q + "s").max()
-            else:
-                r = lag_frame
-            splt1.plot(r.index, r[sb], label=sb)
+    plot_repl(splt1, lags, tstamps)
     splt1.set_xlabel("Timestamp", fontweight='semibold')
     splt1.set_ylabel("Lag (bytes)", fontweight='semibold')
     splt1.set_ylim(bottom=0)
@@ -138,41 +114,7 @@ def repl(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
 
     # Plot Slot WAL accumulation
     splt2.set_title("Replication slot WAL retention")
-    # Determine all slots
-    slots = []
-    for ss in slot_stats:
-        if ss:
-            for s in ss:
-                if s['slot_name'] not in slots:
-                    slots += s['slot_name'],
-    # Plot WAL bytes for each slot
-    for slot in slots:
-        wal_bytes = []
-        for ss in slot_stats:
-            if not ss:
-                wal_bytes += 0,
-            else:
-                found = False
-                for s in ss:
-                    if s['slot_name'] == slot:
-                        wal_bytes += (s['wal_bytes']
-                                      if s['wal_bytes'] is not None
-                                      else 0),
-                        found = True
-                if not found:
-                    wal_bytes += 0,
-        if not all(c == 0 for c in wal_bytes):
-            # Downsample if needed
-            wal_frame = DataFrame(data={slot: wal_bytes}, index=tstamps,
-                                  copy=False)
-            if len(tstamps) > plot.MAX_POINTS:
-                q = str(round(
-                    (tstamps[-1] - tstamps[0]).total_seconds()
-                    / plot.MAX_POINTS, 2))
-                r = wal_frame.resample(q + "s").max()
-            else:
-                r = wal_frame
-            splt2.plot(r.index, r[slot], label=slot)
+    plot_repl(splt2, retention, tstamps)
     splt2.set_xlabel("Timestamp", fontweight='semibold')
     splt2.set_ylabel("WAL retention (bytes)", fontweight='semibold')
     splt2.set_ylim(bottom=0)
@@ -180,10 +122,7 @@ def repl(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
 
     plt.gcf().autofmt_xdate()
     fig.tight_layout()
-    outfile = f"""{
-        outputdir.rstrip("/") + "/" if outputdir
-        else ''}pg_statviz_{info['hostname']
-                            .replace("/", "-")}_{port}_repl.png"""
+    outfile = f"{output_prefix(outputdir, info, port)}repl.png"
     _logger.info(f"Saving {outfile}")
     plt.savefig(outfile)
     if ai and not repl_df.empty:
@@ -206,62 +145,47 @@ def repl(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
     mpclose('all')
 
 
-# Build a flattened DataFrame from replication stats for AI analysis
-def build_repl_dataframe(standby_lag, slot_stats, tstamps):
+# A value per snapshot for each standby or slot, in the order they first
+# appear, 0 where one is missing or its field is NULL. Standbys that share an
+# application_name are labelled with their address, and are NaN where they
+# cannot be told apart: snapshots taken by pg_statviz before 1.3 have no
+# addresses.
+def calc_series(stats, name, field):
+    shared = {n for entries in stats
+              for n, count in Counter(e[name] for e in entries or []).items()
+              if count > 1}
+    values = {}
+    for i, entries in enumerate(stats):
+        seen = set()
+        for entry in entries or []:
+            label = entry[name]
+            if label in shared and entry.get('client_addr'):
+                label = f"{label} ({entry['client_addr']})"
+            values.setdefault(label, [0] * len(stats))
+            values[label][i] = (numpy.nan if label in seen
+                                else entry[field] or 0)
+            seen.add(label)
+    return values
+
+
+# Plot each standby or slot, taking the highest value in each bucket when
+# there are too many snapshots
+def plot_repl(splt, series, tstamps):
+    frame = DataFrame(data=series, index=tstamps, copy=False)
+    if len(tstamps) > plot.MAX_POINTS:
+        q = str(round((tstamps[-1] - tstamps[0]).total_seconds()
+                      / plot.MAX_POINTS, 2))
+        frame = frame.resample(q + "s").max()
+    for name in frame.columns:
+        splt.plot(frame.index, frame[name], label=name)
+
+
+# Build a flattened DataFrame of standby lag and slot WAL retention for AI
+# analysis
+def build_repl_dataframe(lags, retention, tstamps):
     data = {}
-
-    # Determine all standbys
-    standbys = []
-    for sl in standby_lag:
-        if sl:
-            for s in sl:
-                if s['application_name'] not in standbys:
-                    standbys.append(s['application_name'])
-
-    # Build lag columns
-    for sb in standbys:
-        lag_bytes = []
-        for sl in standby_lag:
-            if not sl:
-                lag_bytes.append(0)
-            else:
-                found = False
-                for s in sl:
-                    if s['application_name'] == sb:
-                        lag_bytes.append(s['lag_bytes']
-                                         if s['lag_bytes'] is not None else 0)
-                        found = True
-                        break
-                if not found:
-                    lag_bytes.append(0)
-        if not all(v == 0 for v in lag_bytes):
-            data[f"{sb}_lag_bytes"] = lag_bytes
-
-    # Determine all slots
-    slots = []
-    for ss in slot_stats:
-        if ss:
-            for s in ss:
-                if s['slot_name'] not in slots:
-                    slots.append(s['slot_name'])
-
-    # Build slot WAL columns
-    for slot in slots:
-        wal_bytes = []
-        for ss in slot_stats:
-            if not ss:
-                wal_bytes.append(0)
-            else:
-                found = False
-                for s in ss:
-                    if s['slot_name'] == slot:
-                        wal_bytes.append(s['wal_bytes']
-                                         if s['wal_bytes'] is not None else 0)
-                        found = True
-                        break
-                if not found:
-                    wal_bytes.append(0)
-        if not all(v == 0 for v in wal_bytes):
-            data[f"{slot}_wal_bytes"] = wal_bytes
-
+    for sb in lags:
+        data[f"{sb}_lag_bytes"] = lags[sb]
+    for slot in retention:
+        data[f"{slot}_wal_bytes"] = retention[slot]
     return DataFrame(data=data, index=tstamps, copy=False)

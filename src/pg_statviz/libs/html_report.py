@@ -174,7 +174,7 @@ def _render_section(section: dict) -> str:
     return '\n'.join(parts)
 
 
-def _output_prefix(outputdir, info, port) -> str:
+def output_prefix(outputdir, info, port) -> str:
     """The shared `<dir>/pg_statviz_<host>_<port>_` path prefix used by
     every chart PNG and every HTML report."""
     head = outputdir.rstrip('/') + '/' if outputdir else ''
@@ -193,7 +193,7 @@ def finalize_module_report(outputdir, info, port, module_name: str,
     """
     if not sections:
         return
-    html_out = f"{_output_prefix(outputdir, info, port)}{module_name}.html"
+    html_out = f"{output_prefix(outputdir, info, port)}{module_name}.html"
     write_module_report(
         html_out,
         title=f"pg_statviz · {module_name}",
@@ -270,7 +270,7 @@ def _scan_module_reports(outputdir, info, port, exclude_basenames=()):
     per chart section: (title, verdict, summary). Returns [] when no
     reports exist (e.g. --ai was disabled).
     """
-    prefix = _output_prefix(outputdir, info, port)
+    prefix = output_prefix(outputdir, info, port)
     excluded_full = {f"{Path(prefix).name}{n}" for n in exclude_basenames}
     sections = []
     for path in sorted(Path(prefix).parent.glob(
@@ -372,7 +372,7 @@ def finalize_index_report(outputdir, info, port, ai) -> None:
     # from html_report, but keep the import here for clarity).
     from pg_statviz.libs.ai import analyze_overview
     overview_md = analyze_overview(findings, info=info, mode=ai)
-    out_path = f"{_output_prefix(outputdir, info, port)}index.html"
+    out_path = f"{output_prefix(outputdir, info, port)}index.html"
     write_index_report(
         out_path,
         title="pg_statviz · overview",

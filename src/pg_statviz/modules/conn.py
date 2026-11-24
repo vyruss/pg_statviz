@@ -10,16 +10,15 @@ import argparse
 import getpass
 import logging
 from argh.decorators import arg
-from dateutil.parser import isoparse
 from matplotlib.pyplot import close as mpclose
 from matplotlib.ticker import MaxNLocator
 from pandas import DataFrame
-from pg_statviz.libs import plot
+from pg_statviz.libs import plot, snapshots
 from pg_statviz.libs.ai import (AI_HELP, AI_PROVIDERS,
                                 DEFAULT_AI_PROVIDER,
                                 run_chart_analysis)
 from pg_statviz.libs.dbconn import dbconn
-from pg_statviz.libs.html_report import finalize_module_report
+from pg_statviz.libs.html_report import finalize_module_report, output_prefix
 from pg_statviz.libs.info import getinfo, get_settings
 
 
@@ -60,12 +59,7 @@ def conn(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
 
     _logger.info("Running connection count analysis")
 
-    if daterange:
-        daterange = [isoparse(d) for d in daterange]
-        if daterange[0] > daterange[1]:
-            daterange = [daterange[1], daterange[0]]
-    else:
-        daterange = ['-infinity', 'now()']
+    daterange = snapshots.daterange(daterange)
 
     # Retrieve the snapshots from DB
     cur = conn.cursor()
@@ -153,10 +147,7 @@ def conn(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
     fig.gca().yaxis.set_major_locator(MaxNLocator(integer=True))
     fig.legend()
     fig.tight_layout()
-    outfile = f"""{
-        outputdir.rstrip("/") + "/" if outputdir
-        else ''}pg_statviz_{info['hostname']
-                            .replace("/", "-")}_{port}_conn_status.png"""
+    outfile = f"{output_prefix(outputdir, info, port)}conn_status.png"
     _logger.info(f"Saving {outfile}")
     plt.savefig(outfile)
     if ai:
@@ -210,10 +201,7 @@ def conn(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
     fig.gca().yaxis.set_major_locator(MaxNLocator(integer=True))
     fig.legend()
     fig.tight_layout()
-    outfile = f"""{
-        outputdir.rstrip("/") + "/" if outputdir
-        else ''}pg_statviz_{info['hostname']
-                            .replace("/", "-")}_{port}_conn_user.png"""
+    outfile = f"{output_prefix(outputdir, info, port)}conn_user.png"
     _logger.info(f"Saving {outfile}")
     plt.savefig(outfile)
     # Note: conn_user uses dynamic per-user DataFrames, skip AI here
@@ -250,10 +238,7 @@ def conn(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
     fig.axes[0].set_ylim(bottom=0)
     fig.legend()
     fig.tight_layout()
-    outfile = f"""{
-        outputdir.rstrip("/") + "/" if outputdir
-        else ''}pg_statviz_{info['hostname']
-                            .replace("/", "-")}_{port}_conn_age.png"""
+    outfile = f"{output_prefix(outputdir, info, port)}conn_age.png"
     _logger.info(f"Saving {outfile}")
     plt.savefig(outfile)
     age_findings = []

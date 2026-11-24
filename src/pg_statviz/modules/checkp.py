@@ -11,16 +11,15 @@ import getpass
 import logging
 import numpy
 from argh.decorators import arg
-from dateutil.parser import isoparse
 from matplotlib.pyplot import close as mpclose
 from matplotlib.ticker import MaxNLocator
 from pandas import DataFrame
-from pg_statviz.libs import plot
+from pg_statviz.libs import plot, snapshots
 from pg_statviz.libs.ai import (AI_HELP, AI_PROVIDERS,
                                 DEFAULT_AI_PROVIDER,
                                 run_chart_analysis)
 from pg_statviz.libs.dbconn import dbconn
-from pg_statviz.libs.html_report import finalize_module_report
+from pg_statviz.libs.html_report import finalize_module_report, output_prefix
 from pg_statviz.libs.info import getinfo, get_settings
 
 
@@ -59,12 +58,7 @@ def checkp(*, dbname=getpass.getuser(), host="/var/run/postgresql",
 
     _logger.info("Running checkpoint analysis")
 
-    if daterange:
-        daterange = [isoparse(d) for d in daterange]
-        if daterange[0] > daterange[1]:
-            daterange = [daterange[1], daterange[0]]
-    else:
-        daterange = ['-infinity', 'now()']
+    daterange = snapshots.daterange(daterange)
 
     # Retrieve the snapshots from DB
     cur = conn.cursor()
@@ -129,10 +123,7 @@ def checkp(*, dbname=getpass.getuser(), host="/var/run/postgresql",
     fig.gca().yaxis.set_major_locator(MaxNLocator(integer=True))
     fig.legend()
     fig.tight_layout()
-    outfile = f"""{
-        outputdir.rstrip("/") + "/" if outputdir
-        else ''}pg_statviz_{info['hostname']
-                            .replace("/", "-")}_{port}_checkp.png"""
+    outfile = f"{output_prefix(outputdir, info, port)}checkp.png"
     _logger.info(f"Saving {outfile}")
     plt.savefig(outfile)
     if ai:
@@ -167,10 +158,7 @@ def checkp(*, dbname=getpass.getuser(), host="/var/run/postgresql",
     plt.ylabel("Avg. checkpoints per minute", fontweight='semibold')
     fig.legend()
     fig.tight_layout()
-    outfile = f"""{
-        outputdir.rstrip("/") + "/" if outputdir
-        else ''}pg_statviz_{info['hostname']
-                            .replace("/", "-")}_{port}_checkp_rate.png"""
+    outfile = f"{output_prefix(outputdir, info, port)}checkp_rate.png"
     _logger.info(f"Saving {outfile}")
     plt.savefig(outfile)
     run_chart_analysis(
@@ -196,24 +184,11 @@ def calc_checkps(data):
             'timed': [c['checkpoints_timed'] for c in data]}
 
 
-# Calculate checkpoint rates
+# Calculate checkpoint rates per minute
 def calc_checkprates(data):
-
-    # Checkpoint diff generator - yields tuple list of the rates in
-    # checkpoints/minute
-    def checkpdiff(data):
-        yield (numpy.nan, numpy.nan)
-        for i, item in enumerate(data):
-            if i + 1 < len(data):
-                if data[i + 1]['stats_reset'] == data[i]['stats_reset']:
-                    m = (data[i + 1]['snapshot_tstamp']
-                         - data[i]['snapshot_tstamp']).total_seconds() / 60
-                    yield (round((data[i + 1]['checkpoints_req']
-                                  - data[i]['checkpoints_req']) / m, 1),
-                           round((data[i + 1]['checkpoints_timed']
-                                  - data[i]['checkpoints_timed']) / m, 1))
-                else:
-                    yield (numpy.nan, numpy.nan)
-    rates = list(checkpdiff(data))
-    return {'req': [c[0] for c in rates],
-            'timed': [c[1] for c in rates]}
+    rates = {}
+    for kind in ('req', 'timed'):
+        counts = [d[f'checkpoints_{kind}'] for d in data]
+        rates[kind] = [round(r * 60, 1)
+                       for r in snapshots.rates(data, counts)]
+    return rates

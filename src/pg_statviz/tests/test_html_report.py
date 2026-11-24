@@ -1,7 +1,14 @@
 import os
 import tempfile
 from pg_statviz.libs.html_report import (
-    md_to_html, finalize_module_report, write_module_report)
+    md_to_html, finalize_module_report, output_prefix, write_module_report)
+
+
+def test_output_prefix_names_the_host_and_port_in_the_output_directory():
+    assert (output_prefix('/tmp/out/', {'hostname': 'db/1'}, '5433')
+            == '/tmp/out/pg_statviz_db-1_5433_')
+    assert (output_prefix(None, {'hostname': 'db1'}, '5432')
+            == 'pg_statviz_db1_5432_')
 
 
 def test_md_to_html_healthy_badge():

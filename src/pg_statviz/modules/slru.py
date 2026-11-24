@@ -10,15 +10,14 @@ import argparse
 import getpass
 import logging
 from argh.decorators import arg
-from dateutil.parser import isoparse
 from matplotlib.pyplot import close as mpclose
 from pandas import DataFrame
-from pg_statviz.libs import plot
+from pg_statviz.libs import plot, snapshots
 from pg_statviz.libs.ai import (AI_HELP, AI_PROVIDERS,
                                 DEFAULT_AI_PROVIDER,
                                 run_chart_analysis)
 from pg_statviz.libs.dbconn import dbconn
-from pg_statviz.libs.html_report import finalize_module_report
+from pg_statviz.libs.html_report import finalize_module_report, output_prefix
 from pg_statviz.libs.info import getinfo, get_settings
 
 
@@ -57,12 +56,7 @@ def slru(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
 
     _logger.info("Running SLRU analysis")
 
-    if daterange:
-        daterange = [isoparse(d) for d in daterange]
-        if daterange[0] > daterange[1]:
-            daterange = [daterange[1], daterange[0]]
-    else:
-        daterange = ['-infinity', 'now()']
+    daterange = snapshots.daterange(daterange)
 
     # Retrieve the snapshots from DB
     cur = conn.cursor()
@@ -84,52 +78,19 @@ def slru(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
                                    'commit_timestamp_buffers',
                                    'notify_buffers', 'serializable_buffers'])
 
-    # Determine all SLRU names
-    slru_names = []
-    for ss in slru_stats:
-        if ss:
-            for s in ss:
-                if s['name'] not in slru_names:
-                    slru_names += s['name'],
+    hits = calc_counters(slru_stats, 'blks_hit')
+    reads = calc_counters(slru_stats, 'blks_read')
+    hit_ratios = calc_hit_ratios(hits, reads)
+    reads = {name: values for name, values in reads.items() if any(values)}
 
-    # Plot SLRU hit ratios and read rates
+    # Plot SLRU hit ratios and reads
     plt, fig, splt1, splt2 = plot.setupdouble()
     plt.suptitle(f"pg_statviz · {info['hostname']}:{port}",
                  fontweight='semibold')
 
     # Plot SLRU hit ratios
     splt1.set_title("SLRU cache hit ratio")
-    for name in slru_names:
-        hit_ratios = []
-        accessed = False
-        for ss in slru_stats:
-            if not ss:
-                hit_ratios += 0,
-            else:
-                found = False
-                for s in ss:
-                    if s['name'] == name:
-                        total = s['blks_hit'] + s['blks_read']
-                        if total > 0:
-                            hit_ratios += (s['blks_hit'] / total) * 100,
-                            accessed = True
-                        else:
-                            hit_ratios += 0,
-                        found = True
-                if not found:
-                    hit_ratios += 0,
-        if accessed:
-            # Downsample if needed
-            hr_frame = DataFrame(data={name: hit_ratios}, index=tstamps,
-                                 copy=False)
-            if len(tstamps) > plot.MAX_POINTS:
-                q = str(round(
-                    (tstamps[-1] - tstamps[0]).total_seconds()
-                    / plot.MAX_POINTS, 2))
-                r = hr_frame.resample(q + "s").mean()
-            else:
-                r = hr_frame
-            splt1.plot(r.index, r[name], label=name)
+    plot_slrus(splt1, hit_ratios, tstamps)
     splt1.set_xlabel("Timestamp", fontweight='semibold')
     splt1.set_ylabel("Hit ratio (%)", fontweight='semibold')
     splt1.set_ylim(0, 100)
@@ -137,31 +98,7 @@ def slru(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
 
     # Plot SLRU reads
     splt2.set_title("SLRU block reads")
-    for name in slru_names:
-        reads = []
-        for ss in slru_stats:
-            if not ss:
-                reads += 0,
-            else:
-                found = False
-                for s in ss:
-                    if s['name'] == name:
-                        reads += s['blks_read'],
-                        found = True
-                if not found:
-                    reads += 0,
-        if not all(c == 0 for c in reads):
-            # Downsample if needed
-            read_frame = DataFrame(data={name: reads}, index=tstamps,
-                                   copy=False)
-            if len(tstamps) > plot.MAX_POINTS:
-                q = str(round(
-                    (tstamps[-1] - tstamps[0]).total_seconds()
-                    / plot.MAX_POINTS, 2))
-                r = read_frame.resample(q + "s").sum()
-            else:
-                r = read_frame
-            splt2.plot(r.index, r[name], label=name)
+    plot_slrus(splt2, reads, tstamps)
     splt2.set_xlabel("Timestamp", fontweight='semibold')
     splt2.set_ylabel("Blocks read", fontweight='semibold')
     splt2.set_ylim(bottom=0)
@@ -169,17 +106,14 @@ def slru(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
 
     plt.gcf().autofmt_xdate()
     fig.tight_layout()
-    outfile = f"""{
-        outputdir.rstrip("/") + "/" if outputdir
-        else ''}pg_statviz_{info['hostname']
-                            .replace("/", "-")}_{port}_slru.png"""
+    outfile = f"{output_prefix(outputdir, info, port)}slru.png"
     _logger.info(f"Saving {outfile}")
     plt.savefig(outfile)
 
     report_sections = []
     if ai:
         # Build flattened DataFrame for AI analysis
-        slru_df = build_slru_dataframe(slru_stats, slru_names, tstamps)
+        slru_df = build_slru_dataframe(hit_ratios, reads, tstamps)
         if not slru_df.empty:
             run_chart_analysis(
                 report_sections, ai, slru_df, "SLRU",
@@ -199,35 +133,46 @@ def slru(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
     mpclose('all')
 
 
-# Build a flattened DataFrame from SLRU stats for AI analysis
-def build_slru_dataframe(slru_stats, slru_names, tstamps):
+# A value per snapshot for each SLRU, in the order they first appear, 0 where
+# an SLRU is missing because its counters were all zero. A snapshot in which
+# every SLRU's were is NULL.
+def calc_counters(slru_stats, field):
+    counters = {}
+    for i, entries in enumerate(slru_stats):
+        for entry in entries or []:
+            counters.setdefault(entry['name'], [0] * len(slru_stats))
+            counters[entry['name']][i] = entry[field]
+    return counters
+
+
+# Hit ratio in each snapshot of every SLRU that was hit or read, 0 where it
+# has had no hits or reads
+def calc_hit_ratios(hits, reads):
+    ratios = {}
+    for name in hits:
+        if any(hits[name]) or any(reads[name]):
+            ratios[name] = [h / (h + r) * 100 if h + r else 0
+                            for h, r in zip(hits[name], reads[name])]
+    return ratios
+
+
+# Plot each SLRU, averaged into buckets when there are too many snapshots
+def plot_slrus(splt, series, tstamps):
+    frame = DataFrame(data=series, index=tstamps, copy=False)
+    if len(tstamps) > plot.MAX_POINTS:
+        q = str(round((tstamps[-1] - tstamps[0]).total_seconds()
+                      / plot.MAX_POINTS, 2))
+        frame = frame.resample(q + "s").mean()
+    for name in frame.columns:
+        splt.plot(frame.index, frame[name], label=name)
+
+
+# Build a flattened DataFrame of SLRU hit ratios and reads for AI analysis.
+# Every SLRU that was read also has a hit ratio.
+def build_slru_dataframe(hit_ratios, reads, tstamps):
     data = {}
-
-    for name in slru_names:
-        hit_ratios = []
-        reads = []
-        for ss in slru_stats:
-            if not ss:
-                hit_ratios.append(0)
-                reads.append(0)
-            else:
-                found = False
-                for s in ss:
-                    if s['name'] == name:
-                        total = s['blks_hit'] + s['blks_read']
-                        if total > 0:
-                            hit_ratios.append((s['blks_hit'] / total) * 100)
-                        else:
-                            hit_ratios.append(0)
-                        reads.append(s['blks_read'])
-                        found = True
-                        break
-                if not found:
-                    hit_ratios.append(0)
-                    reads.append(0)
-        if not all(v == 0 for v in hit_ratios + reads):
-            data[f"{name}_hit_ratio"] = hit_ratios
-        if not all(v == 0 for v in reads):
-            data[f"{name}_blks_read"] = reads
-
+    for name in hit_ratios:
+        data[f"{name}_hit_ratio"] = hit_ratios[name]
+        if name in reads:
+            data[f"{name}_blks_read"] = reads[name]
     return DataFrame(data=data, index=tstamps, copy=False)

@@ -9,18 +9,16 @@ __license__ = "PostgreSQL License"
 import argparse
 import getpass
 import logging
-import numpy
 from argh.decorators import arg
-from dateutil.parser import isoparse
 from matplotlib.pyplot import close as mpclose
 from matplotlib.ticker import MaxNLocator
 from pandas import DataFrame
-from pg_statviz.libs import plot
+from pg_statviz.libs import plot, snapshots
 from pg_statviz.libs.ai import (AI_HELP, AI_PROVIDERS,
                                 DEFAULT_AI_PROVIDER,
                                 run_chart_analysis)
 from pg_statviz.libs.dbconn import dbconn
-from pg_statviz.libs.html_report import finalize_module_report
+from pg_statviz.libs.html_report import finalize_module_report, output_prefix
 from pg_statviz.libs.info import getinfo
 
 
@@ -59,12 +57,7 @@ def xact(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
 
     _logger.info("Running transaction count analysis")
 
-    if daterange:
-        daterange = [isoparse(d) for d in daterange]
-        if daterange[0] > daterange[1]:
-            daterange = [daterange[1], daterange[0]]
-    else:
-        daterange = ['-infinity', 'now()']
+    daterange = snapshots.daterange(daterange)
 
     cur = conn.cursor()
     cur.execute("""SELECT xact_commit, xact_rollback, snapshot_tstamp,
@@ -80,9 +73,12 @@ def xact(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
     tstamps = [t['snapshot_tstamp'] for t in data]
     committed = [t['xact_commit'] for t in data]
     rolledback = [t['xact_rollback'] for t in data]
-    xr = list(xactdiff(data))
-    xactrates = {'committed': [c[0] for c in xr],
-                 'rolledback': [c[1] for c in xr]}
+    # Rates in transactions/minute
+    xactrates = {}
+    for name, counts in (('committed', committed),
+                         ('rolledback', rolledback)):
+        xactrates[name] = [round(r * 60, 1)
+                           for r in snapshots.rates(data, counts)]
 
     # Downsample if needed
     xacts_frame = DataFrame(
@@ -114,10 +110,7 @@ def xact(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
     fig.gca().yaxis.set_major_locator(MaxNLocator(integer=True))
     fig.legend()
     fig.tight_layout()
-    outfile = f"""{
-        outputdir.rstrip("/") + "/" if outputdir
-        else ''}pg_statviz_{info['hostname']
-                            .replace("/", "-")}_{port}_xact.png"""
+    outfile = f"{output_prefix(outputdir, info, port)}xact.png"
     _logger.info(f"Saving {outfile}")
     plt.savefig(outfile)
     run_chart_analysis(
@@ -144,10 +137,7 @@ def xact(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
     fig.gca().yaxis.set_major_locator(MaxNLocator(integer=True))
     fig.legend()
     fig.tight_layout()
-    outfile = f"""{
-        outputdir.rstrip("/") + "/" if outputdir
-        else ''}pg_statviz_{info['hostname']
-                            .replace("/", "-")}_{port}_xact_rate.png"""
+    outfile = f"{output_prefix(outputdir, info, port)}xact_rate.png"
     _logger.info(f"Saving {outfile}")
     plt.savefig(outfile)
     run_chart_analysis(
@@ -166,20 +156,3 @@ def xact(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
     finalize_module_report(outputdir, info, port, 'xact',
                            report_sections)
     mpclose('all')
-
-
-# Transaction diff generator - yields tuple list of the rates in
-# transactions/minute
-def xactdiff(data):
-    yield (numpy.nan, numpy.nan)
-    for i, item in enumerate(data):
-        if i + 1 < len(data):
-            if data[i + 1]['stats_reset'] == data[i]['stats_reset']:
-                m = (data[i + 1]['snapshot_tstamp']
-                     - data[i]['snapshot_tstamp']).total_seconds() / 60
-                yield (round((data[i + 1]['xact_commit']
-                              - data[i]['xact_commit']) / m, 1),
-                       round((data[i + 1]['xact_rollback']
-                              - data[i]['xact_rollback']) / m, 1))
-            else:
-                yield (numpy.nan, numpy.nan)

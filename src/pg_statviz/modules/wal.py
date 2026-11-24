@@ -9,18 +9,16 @@ __license__ = "PostgreSQL License"
 import argparse
 import getpass
 import logging
-import numpy
 from argh.decorators import arg
-from dateutil.parser import isoparse
 from matplotlib.pyplot import close as mpclose
 from matplotlib.ticker import MaxNLocator
 from pandas import DataFrame
-from pg_statviz.libs import plot
+from pg_statviz.libs import plot, snapshots
 from pg_statviz.libs.ai import (AI_HELP, AI_PROVIDERS,
                                 DEFAULT_AI_PROVIDER,
                                 run_chart_analysis)
 from pg_statviz.libs.dbconn import dbconn
-from pg_statviz.libs.html_report import finalize_module_report
+from pg_statviz.libs.html_report import finalize_module_report, output_prefix
 from pg_statviz.libs.info import getinfo, get_settings
 
 
@@ -59,12 +57,7 @@ def wal(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
 
     _logger.info("Running WAL generation analysis")
 
-    if daterange:
-        daterange = [isoparse(d) for d in daterange]
-        if daterange[0] > daterange[1]:
-            daterange = [daterange[1], daterange[0]]
-    else:
-        daterange = ['-infinity', 'now()']
+    daterange = snapshots.daterange(daterange)
 
     # Retrieve the snapshots from DB
     cur = conn.cursor()
@@ -119,10 +112,7 @@ def wal(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
     fig.gca().yaxis.set_major_locator(MaxNLocator(integer=True))
     fig.legend()
     fig.tight_layout()
-    outfile = f"""{
-        outputdir.rstrip("/") + "/" if outputdir
-        else ''}pg_statviz_{info['hostname']
-                            .replace("/", "-")}_{port}_wal.png"""
+    outfile = f"{output_prefix(outputdir, info, port)}wal.png"
     _logger.info(f"Saving {outfile}")
     plt.savefig(outfile)
     run_chart_analysis(
@@ -148,10 +138,7 @@ def wal(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
     plt.ylabel("Avg. WAL generation rate (MB/s)", fontweight='semibold')
     fig.legend()
     fig.tight_layout()
-    outfile = f"""{
-        outputdir.rstrip("/") + "/" if outputdir
-        else ''}pg_statviz_{info['hostname']
-                            .replace("/", "-")}_{port}_wal_rate.png"""
+    outfile = f"{output_prefix(outputdir, info, port)}wal_rate.png"
     _logger.info(f"Saving {outfile}")
     plt.savefig(outfile)
     run_chart_analysis(
@@ -179,20 +166,8 @@ def calc_wal(data):
     return [round(w['wal_bytes'] / 1073741824, 1) for w in data]
 
 
-# Calculate WAL rates
+# Calculate WAL rates in MB/s
 def calc_walrates(data):
-
-    # WAL diff generator - yields list of the rates in MB/s
-    def waldiff(data):
-        yield numpy.nan
-        for i, item in enumerate(data):
-            if i + 1 < len(data):
-                if data[i + 1]['stats_reset'] == data[i]['stats_reset']:
-                    s = (data[i + 1]['snapshot_tstamp']
-                         - data[i]['snapshot_tstamp']).total_seconds()
-                    yield (int(data[i + 1]['wal_bytes'])
-                           - int(data[i]['wal_bytes'])) / 1048576 / s
-                else:
-                    yield numpy.nan
-    rates = list(waldiff(data))
+    walbytes = [int(d['wal_bytes']) for d in data]
+    rates = [r / 1048576 for r in snapshots.rates(data, walbytes)]
     return [round(w, 1 if w >= 100 else 2) for w in rates]
