@@ -18,3 +18,11 @@ SELECT (SELECT count(*) = 1 FROM pgstatviz.buf) AS buf_ok,
            = (current_setting('server_version_num')::int >= 160000) AS io_ok,
        (SELECT count(*) = 1 FROM pgstatviz.wal)
            = (current_setting('server_version_num')::int >= 140000) AS wal_ok;
+-- stats_reset is recorded even when no I/O kind has read or written
+DO $$BEGIN
+    IF current_setting('server_version_num')::int >= 160000 THEN
+        PERFORM pg_stat_reset_shared('io');
+    END IF;
+END$$;
+SELECT 1 FROM pgstatviz.snapshot();
+SELECT count(stats_reset) = count(*) AS io_reset_ok FROM pgstatviz.io;

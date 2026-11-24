@@ -61,3 +61,22 @@ SELECT (SELECT count(*) = 1 FROM pgstatviz.buf) AS buf_ok,
  t      | t     | t
 (1 row)
 
+-- stats_reset is recorded even when no I/O kind has read or written
+DO $$BEGIN
+    IF current_setting('server_version_num')::int >= 160000 THEN
+        PERFORM pg_stat_reset_shared('io');
+    END IF;
+END$$;
+SELECT 1 FROM pgstatviz.snapshot();
+NOTICE:  created pg_statviz snapshot
+ ?column? 
+----------
+        1
+(1 row)
+
+SELECT count(stats_reset) = count(*) AS io_reset_ok FROM pgstatviz.io;
+ io_reset_ok 
+-------------
+ t
+(1 row)
+
