@@ -379,6 +379,8 @@ AS $$
         standbys AS (
             SELECT jsonb_agg(jsonb_build_object(
                 'application_name', application_name,
+                -- tells apart standbys that share an application_name
+                'client_addr', client_addr,
                 'state', state,
                 'sync_state', sync_state,
                 'lag_bytes', pg_wal_lsn_diff(pg_current_wal_lsn(), sent_lsn),
@@ -678,19 +680,20 @@ AS $$
                 fsyncs,
                 fsync_time,
                 stats_reset
-            FROM pg_stat_io
-            WHERE NOT (reads = 0 AND writes = 0)),
+            FROM pg_stat_io),
         ioagg AS (
             SELECT jsonb_agg(io)
             FROM (SELECT *
-                  FROM pgsi) io)
+                  FROM pgsi
+                  WHERE NOT (reads = 0 AND writes = 0)) io)
     INSERT INTO @extschema@.io (
             snapshot_tstamp,
             io_stats,
             stats_reset)
     SELECT snapshot_tstamp,
            (SELECT * FROM ioagg) AS io_stats,
-           (SELECT stats_reset FROM pgsi LIMIT 1) AS stats_reset;
+           -- from every I/O kind, so it is recorded when none has read or written
+           (SELECT max(stats_reset) FROM pgsi) AS stats_reset;
 $$ LANGUAGE SQL;
 
 -- PG16-17 uses operation counts without byte metrics
@@ -717,19 +720,20 @@ AS $$
                 fsyncs,
                 fsync_time,
                 stats_reset
-            FROM pg_stat_io
-            WHERE NOT (reads = 0 AND writes = 0)),
+            FROM pg_stat_io),
         ioagg AS (
             SELECT jsonb_agg(io)
             FROM (SELECT *
-                  FROM pgsi) io)
+                  FROM pgsi
+                  WHERE NOT (reads = 0 AND writes = 0)) io)
     INSERT INTO @extschema@.io (
             snapshot_tstamp,
             io_stats,
             stats_reset)
     SELECT snapshot_tstamp,
            (SELECT * FROM ioagg) AS io_stats,
-           (SELECT stats_reset FROM pgsi LIMIT 1) AS stats_reset;
+           -- from every I/O kind, so it is recorded when none has read or written
+           (SELECT max(stats_reset) FROM pgsi) AS stats_reset;
 $$ LANGUAGE SQL;
 
 

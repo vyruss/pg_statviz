@@ -30,3 +30,16 @@ class FakeConn:
 
     def cursor(self):
         return FakeCursor(self.tables)
+
+
+def ai_frames(module, tables, monkeypatch, tmp_path):
+    """Run an analysis module on the given pgstatviz tables and return the
+    frames it hands to the AI analysis, by chart title."""
+    frames = {}
+    monkeypatch.setattr(module, 'run_chart_analysis',
+                        lambda sections, ai, df, title, **kwargs:
+                        frames.update({title: df}))
+    run = getattr(module, module.__name__.rsplit('.', 1)[-1])
+    run(conn=FakeConn({'conf': [{'conf': {}}], **tables}),
+        info={'hostname': 'testhost'}, outputdir=str(tmp_path), ai='claude')
+    return frames

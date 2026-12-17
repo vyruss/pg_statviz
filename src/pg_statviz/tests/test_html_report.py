@@ -1,7 +1,15 @@
 import os
 import tempfile
 from pg_statviz.libs.html_report import (
-    md_to_html, finalize_module_report, write_module_report)
+    _scan_module_reports, md_to_html, finalize_module_report, output_prefix,
+    write_module_report)
+
+
+def test_output_prefix_names_the_host_and_port_in_the_output_directory():
+    assert (output_prefix('/tmp/out/', {'hostname': 'db/1'}, '5433')
+            == '/tmp/out/pg_statviz_db-1_5433_')
+    assert (output_prefix(None, {'hostname': 'db1'}, '5432')
+            == 'pg_statviz_db1_5432_')
 
 
 def test_md_to_html_healthy_badge():
@@ -12,6 +20,15 @@ def test_md_to_html_healthy_badge():
 def test_md_to_html_warning_badge():
     assert ('<span class="status warning">[WARNING]</span>'
             in md_to_html("**[WARNING]**"))
+
+
+def test_md_to_html_badge_for_a_tag_without_bold_on_its_own_line():
+    assert ('<span class="status healthy">[HEALTHY]</span>'
+            in md_to_html("[HEALTHY]\n\nAll good."))
+
+
+def test_md_to_html_no_badge_for_a_tag_inside_a_sentence():
+    assert 'class="status' not in md_to_html("Stays [HEALTHY] throughout.")
 
 
 def test_md_to_html_bold_and_italic():
@@ -119,6 +136,28 @@ def test_finalize_module_report_handles_socket_dir_hostname():
         expected = os.path.join(
             d, 'pg_statviz_-var-run-postgresql_5432_buf.html')
         assert os.path.exists(expected)
+
+
+def test_scan_module_reports_reads_each_sections_summary_after_its_verdict():
+    # The tag is bold or plain, on the reason's line or its own paragraph,
+    # followed by a list, or followed by nothing
+    analyses = [('**[WARNING]** Reason.', 'Reason.'),
+                ('[WARNING]\nReason.', 'Reason.'),
+                ('**[WARNING]**\n\nReason.', 'Reason.'),
+                ('[WARNING]\n\nReason.', 'Reason.'),
+                ('**[WARNING]**\n\n- item', 'item'),
+                ('**[WARNING]**', '')]
+    with tempfile.TemporaryDirectory() as d:
+        finalize_module_report(
+            d, {'hostname': 'localhost'}, '5432', 'buf',
+            sections=[{'title': f'T{i}', 'image_basename': 'a.png',
+                       'analysis_md': md}
+                      for i, (md, _) in enumerate(analyses)])
+        assert ([(s['title'], s['verdict'], s['summary'])
+                 for s in _scan_module_reports(d, {'hostname': 'localhost'},
+                                               '5432')]
+                == [(f'T{i}', 'WARNING', summary)
+                    for i, (_, summary) in enumerate(analyses)])
 
 
 def test_finalize_module_report_noop_on_empty_sections():

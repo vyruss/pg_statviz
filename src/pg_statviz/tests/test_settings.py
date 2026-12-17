@@ -14,8 +14,8 @@ def snapshots(**columns):
             for i in range(3)]
 
 
-slru_entry = {'name': 'transaction', 'blks_zeroed': 0, 'blks_hit': 90,
-              'blks_read': 10, 'blks_written': 0, 'blks_exists': 0,
+slru_entry = {'name': 'transaction', 'blks_zeroed': 0, 'blks_hit': 900,
+              'blks_read': 100, 'blks_written': 0, 'blks_exists': 0,
               'flushes': 0, 'truncates': 0}
 GB = 1073741824
 

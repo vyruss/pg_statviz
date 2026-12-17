@@ -98,21 +98,11 @@ def md_to_html(md: str) -> str:
 
     body = '\n'.join(out)
 
-    # Promote status badges AFTER inline rendering (bold has already become
-    # <strong>). Doing this here rather than pre-pass keeps the match simple.
-    body = body.replace(
-        '<strong>[HEALTHY]</strong>',
-        '<span class="status healthy">[HEALTHY]</span>',
-    )
-    body = body.replace(
-        '<strong>[WARNING]</strong>',
-        '<span class="status warning">[WARNING]</span>',
-    )
-    body = body.replace(
-        '<strong>[CRITICAL]</strong>',
-        '<span class="status critical">[CRITICAL]</span>',
-    )
-    return body
+    # Promote status tags to badges AFTER inline rendering (bold has already
+    # become <strong>): a bold tag anywhere, or a plain tag that is a whole
+    # paragraph.
+    return _STATUS_TAG_RE.sub(
+        lambda m: _verdict_badge(m.group(1) or m.group(2)), body)
 
 
 # ---------------------------------------------------------------------------
@@ -174,7 +164,7 @@ def _render_section(section: dict) -> str:
     return '\n'.join(parts)
 
 
-def _output_prefix(outputdir, info, port) -> str:
+def output_prefix(outputdir, info, port) -> str:
     """The shared `<dir>/pg_statviz_<host>_<port>_` path prefix used by
     every chart PNG and every HTML report."""
     head = outputdir.rstrip('/') + '/' if outputdir else ''
@@ -193,7 +183,7 @@ def finalize_module_report(outputdir, info, port, module_name: str,
     """
     if not sections:
         return
-    html_out = f"{_output_prefix(outputdir, info, port)}{module_name}.html"
+    html_out = f"{output_prefix(outputdir, info, port)}{module_name}.html"
     write_module_report(
         html_out,
         title=f"pg_statviz · {module_name}",
@@ -254,15 +244,20 @@ def write_module_report(output_path, title: str, subtitle: str,
 # Cross-module index report
 # ---------------------------------------------------------------------------
 
-# Match per-section: <h2>title</h2> ... [VERDICT] ... summary up to </p>.
-# Captures the title, verdict tag, and the analysis paragraph as raw HTML
-# (which is then tag-stripped to a plain-text summary).
+# Match within one section: <h2>title</h2> ... [VERDICT] ... summary.
+# Captures the title, verdict tag, and the summary as raw HTML (which is
+# then tag-stripped to plain text): the rest of the tag's paragraph, or the
+# next paragraph or list when the tag is a paragraph alone, or nothing.
 _VERDICT_RE = re.compile(
     r'<h2>([^<]+)</h2>.*?'
-    r'\[(HEALTHY|WARNING|CRITICAL)\]\s*(.+?)</p>',
+    r'\[(HEALTHY|WARNING|CRITICAL)\](?:</span>)?(?:</p>)?\s*'
+    r'(.*?)(?:</p>|</ul>|</ol>|</div>)',
     re.DOTALL,
 )
 _HTML_TAG_RE = re.compile(r'<[^>]+>')
+_STATUS_TAG_RE = re.compile(
+    r'<strong>\[(HEALTHY|WARNING|CRITICAL)\]</strong>'
+    r'|(?<=<p>)\[(HEALTHY|WARNING|CRITICAL)\](?=</p>)')
 
 
 def _scan_module_reports(outputdir, info, port, exclude_basenames=()):
@@ -270,7 +265,7 @@ def _scan_module_reports(outputdir, info, port, exclude_basenames=()):
     per chart section: (title, verdict, summary). Returns [] when no
     reports exist (e.g. --ai was disabled).
     """
-    prefix = _output_prefix(outputdir, info, port)
+    prefix = output_prefix(outputdir, info, port)
     excluded_full = {f"{Path(prefix).name}{n}" for n in exclude_basenames}
     sections = []
     for path in sorted(Path(prefix).parent.glob(
@@ -281,7 +276,10 @@ def _scan_module_reports(outputdir, info, port, exclude_basenames=()):
             content = path.read_text(encoding='utf-8')
         except OSError:
             continue
-        for m in _VERDICT_RE.finditer(content):
+        for section in content.split('<section>')[1:]:
+            m = _VERDICT_RE.search(section)
+            if not m:
+                continue
             title = html.unescape(m.group(1)).strip()
             verdict = m.group(2).upper()
             raw = _HTML_TAG_RE.sub('', m.group(3))
@@ -372,7 +370,7 @@ def finalize_index_report(outputdir, info, port, ai) -> None:
     # from html_report, but keep the import here for clarity).
     from pg_statviz.libs.ai import analyze_overview
     overview_md = analyze_overview(findings, info=info, mode=ai)
-    out_path = f"{_output_prefix(outputdir, info, port)}index.html"
+    out_path = f"{output_prefix(outputdir, info, port)}index.html"
     write_index_report(
         out_path,
         title="pg_statviz · overview",

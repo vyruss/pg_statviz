@@ -11,15 +11,14 @@ import getpass
 import logging
 import numpy
 from argh.decorators import arg
-from dateutil.parser import isoparse
 from matplotlib.pyplot import close as mpclose
 from pandas import DataFrame
-from pg_statviz.libs import plot
+from pg_statviz.libs import plot, snapshots
 from pg_statviz.libs.ai import (AI_HELP, AI_PROVIDERS,
                                 DEFAULT_AI_PROVIDER,
                                 run_chart_analysis)
 from pg_statviz.libs.dbconn import dbconn
-from pg_statviz.libs.html_report import finalize_module_report
+from pg_statviz.libs.html_report import finalize_module_report, output_prefix
 from pg_statviz.libs.info import getinfo, get_settings
 
 
@@ -58,12 +57,7 @@ def io(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
 
     _logger.info("Running I/O analysis")
 
-    if daterange:
-        daterange = [isoparse(d) for d in daterange]
-        if daterange[0] > daterange[1]:
-            daterange = [daterange[1], daterange[0]]
-    else:
-        daterange = ['-infinity', 'now()']
+    daterange = snapshots.daterange(daterange)
 
     # Retrieve the snapshots from DB
     cur = conn.cursor()
@@ -108,10 +102,7 @@ def io(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
                  "{} read (at time of snapshot)")
     plot_iokinds(splt2, iostats['write'], tstamps, "I/O Writes",
                  "{} written (at time of snapshot)")
-    outfile = f"""{
-        outputdir.rstrip("/") + "/" if outputdir
-        else ''}pg_statviz_{info['hostname']
-                            .replace("/", "-")}_{port}_io.png"""
+    outfile = f"{output_prefix(outputdir, info, port)}io.png"
     _logger.info(f"Saving {outfile}")
     plt.gcf().autofmt_xdate()
     fig.tight_layout()
@@ -142,10 +133,7 @@ def io(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
                  "Avg. write rate in {}/s")
     plt.gcf().autofmt_xdate()
     fig.tight_layout()
-    outfile = f"""{
-        outputdir.rstrip("/") + "/" if outputdir
-        else ''}pg_statviz_{info['hostname']
-                            .replace("/", "-")}_{port}_io_rate.png"""
+    outfile = f"{output_prefix(outputdir, info, port)}io_rate.png"
     _logger.info(f"Saving {outfile}")
     plt.savefig(outfile)
     run_chart_analysis(
@@ -183,23 +171,11 @@ def calc_iostats(data, blcksz=8192):
 
 # Calculate I/O rates in bytes/s
 def calc_iorates(data, iostats):
-
-    # I/O diff generator - yields list of rates in bytes/s
-    def iodiff(values):
-        yield numpy.nan
-        for i in range(len(data) - 1):
-            if data[i + 1]['stats_reset'] == data[i]['stats_reset']:
-                s = (data[i + 1]['snapshot_tstamp']
-                     - data[i]['snapshot_tstamp']).total_seconds()
-                yield (values[i + 1] - values[i]) / s
-            else:
-                yield numpy.nan
-
     rates = {}
     for rw in iostats:
         rates[rw] = {}
         for name, values in iostats[rw].items():
-            rates[rw][name] = list(iodiff(values))
+            rates[rw][name] = snapshots.rates(data, values)
     return rates
 
 

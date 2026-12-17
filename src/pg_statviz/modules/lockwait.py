@@ -10,16 +10,15 @@ import argparse
 import getpass
 import logging
 from argh.decorators import arg
-from dateutil.parser import isoparse
 from matplotlib.pyplot import close as mpclose
 from numpy import nan
 from pandas import DataFrame, Series, concat
-from pg_statviz.libs import plot
+from pg_statviz.libs import plot, snapshots
 from pg_statviz.libs.ai import (AI_HELP, AI_PROVIDERS,
                                 DEFAULT_AI_PROVIDER,
                                 run_chart_analysis)
 from pg_statviz.libs.dbconn import dbconn
-from pg_statviz.libs.html_report import finalize_module_report
+from pg_statviz.libs.html_report import finalize_module_report, output_prefix
 from pg_statviz.libs.info import getinfo, get_settings
 
 
@@ -58,12 +57,7 @@ def lockwait(*, dbname=getpass.getuser(), host="/var/run/postgresql",
 
     _logger.info("Running lock wait statistics analysis")
 
-    if daterange:
-        daterange = [isoparse(d) for d in daterange]
-        if daterange[0] > daterange[1]:
-            daterange = [daterange[1], daterange[0]]
-    else:
-        daterange = ['-infinity', 'now()']
+    daterange = snapshots.daterange(daterange)
 
     # Retrieve the snapshots from DB
     cur = conn.cursor()
@@ -128,10 +122,7 @@ def lockwait(*, dbname=getpass.getuser(), host="/var/run/postgresql",
     fig.legend(handles=splt1.get_lines())
     plt.gcf().autofmt_xdate()
     fig.tight_layout()
-    outfile = f"""{
-        outputdir.rstrip("/") + "/" if outputdir
-        else ''}pg_statviz_{info['hostname']
-                            .replace("/", "-")}_{port}_lockwait.png"""
+    outfile = f"{output_prefix(outputdir, info, port)}lockwait.png"
     _logger.info(f"Saving {outfile}")
     plt.savefig(outfile)
     run_chart_analysis(
@@ -175,10 +166,8 @@ def lockwait(*, dbname=getpass.getuser(), host="/var/run/postgresql",
         fig.axes[0].set_ylim(bottom=0)
         plt.xlabel("Timestamp", fontweight='semibold')
         plt.ylabel("Overflows per minute", fontweight='semibold')
-        outfile = f"""{
-            outputdir.rstrip("/") + "/" if outputdir
-            else ''}pg_statviz_{info['hostname'].replace("/", "-")
-                                }_{port}_lockwait_fastpath.png"""
+        outfile = (f"{output_prefix(outputdir, info, port)}"
+                   "lockwait_fastpath.png")
         _logger.info(f"Saving {outfile}")
         fig.legend()
         fig.tight_layout()
@@ -223,10 +212,8 @@ def calc_deltas(data, field):
 # Minutes between consecutive snapshots, NaN for the first snapshot and for
 # the first one after a stats reset
 def calc_minutes(data):
-    resets = Series([d['stats_reset'] for d in data],
-                    index=[d['snapshot_tstamp'] for d in data])
-    minutes = resets.index.to_series().diff().dt.total_seconds() / 60
-    return minutes.where(resets == resets.shift())
+    return Series(snapshots.intervals(data),
+                  index=[d['snapshot_tstamp'] for d in data]) / 60
 
 
 # Average milliseconds per wait, NaN where nothing waited

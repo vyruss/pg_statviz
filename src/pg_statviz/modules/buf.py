@@ -9,18 +9,16 @@ __license__ = "PostgreSQL License"
 import argparse
 import getpass
 import logging
-import numpy
 from argh.decorators import arg
-from dateutil.parser import isoparse
 from matplotlib.pyplot import close as mpclose
 from matplotlib.ticker import MaxNLocator
 from pandas import DataFrame
-from pg_statviz.libs import plot
+from pg_statviz.libs import plot, snapshots
 from pg_statviz.libs.ai import (AI_HELP, AI_PROVIDERS,
                                 DEFAULT_AI_PROVIDER,
                                 run_chart_analysis)
 from pg_statviz.libs.dbconn import dbconn
-from pg_statviz.libs.html_report import finalize_module_report
+from pg_statviz.libs.html_report import finalize_module_report, output_prefix
 from pg_statviz.libs.info import getinfo, get_settings
 
 
@@ -59,12 +57,7 @@ def buf(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
 
     _logger.info("Running buffers written analysis")
 
-    if daterange:
-        daterange = [isoparse(d) for d in daterange]
-        if daterange[0] > daterange[1]:
-            daterange = [daterange[1], daterange[0]]
-    else:
-        daterange = ['-infinity', 'now()']
+    daterange = snapshots.daterange(daterange)
 
     # Retrieve the snapshots from DB
     cur = conn.cursor()
@@ -116,10 +109,7 @@ def buf(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
     fig.gca().yaxis.set_major_locator(MaxNLocator(integer=True))
     fig.legend()
     fig.tight_layout()
-    outfile = f"""{
-        outputdir.rstrip("/") + "/" if outputdir
-        else ''}pg_statviz_{info['hostname']
-                            .replace("/", "-")}_{port}_buf.png"""
+    outfile = f"{output_prefix(outputdir, info, port)}buf.png"
     _logger.info(f"Saving {outfile}")
     plt.savefig(outfile)
     run_chart_analysis(
@@ -149,10 +139,7 @@ def buf(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
     plt.ylabel("Avg. write rate in MB/s", fontweight='semibold')
     fig.legend()
     fig.tight_layout()
-    outfile = f"""{
-        outputdir.rstrip("/") + "/" if outputdir
-        else ''}pg_statviz_{info['hostname']
-                            .replace("/", "-")}_{port}_buf_rate.png"""
+    outfile = f"{output_prefix(outputdir, info, port)}buf_rate.png"
     _logger.info(f"Saving {outfile}")
     plt.savefig(outfile)
     run_chart_analysis(
@@ -190,29 +177,15 @@ def calc_buffers(data, blcksz=8192):
     return bufs
 
 
-# Calculate buffer rates
+# Calculate buffer rates in MB/s
 def calc_bufrates(data, blcksz=8192):
     rates = {}
 
-    # Buffer diff generator - yields 3-tuple list of the 3 rates in
-    # buffers/s
-    def bufdiff(data):
-        yield (numpy.nan, numpy.nan, numpy.nan)
-        for i, item in enumerate(data):
-            if i + 1 < len(data):
-                if data[i + 1]['stats_reset'] == data[i]['stats_reset']:
-                    s = (data[i + 1]['snapshot_tstamp']
-                         - data[i]['snapshot_tstamp']).total_seconds()
-                    yield ((data[i + 1]['buffers_checkpoint']
-                           - data[i]['buffers_checkpoint']) / s,
-                           (data[i + 1]['buffers_clean']
-                           - data[i]['buffers_clean']) / s,
-                           (data[i + 1]['buffers_backend']
-                           - data[i]['buffers_backend']) / s)
-                else:
-                    yield (numpy.nan, numpy.nan, numpy.nan)
-
-    bufs = list(bufdiff(data))
+    # Rates in buffers/s
+    checkpoint = snapshots.rates(data, [d['buffers_checkpoint'] for d in data])
+    clean = snapshots.rates(data, [d['buffers_clean'] for d in data])
+    backend = snapshots.rates(data, [d['buffers_backend'] for d in data])
+    bufs = list(zip(checkpoint, clean, backend))
 
     # Normalize and round the rate data
     rates['total'] = [round((b[0] + b[1] + b[2]) * blcksz / 1048576,

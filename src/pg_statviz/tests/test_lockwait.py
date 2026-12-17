@@ -1,8 +1,8 @@
-import importlib
 import numpy
 import pytest
 from datetime import datetime, timedelta
-from pg_statviz.tests.util import FakeConn, mock_dictrow
+from pg_statviz.modules import lockwait
+from pg_statviz.tests.util import ai_frames, mock_dictrow
 from pg_statviz.modules.lockwait import (calc_avg_wait, calc_deltas,
                                          calc_findings, calc_minutes)
 
@@ -78,17 +78,7 @@ def test_calc_avg_wait_is_time_per_wait_in_each_interval():
 
 
 def run_lockwait(rows, monkeypatch, tmp_path):
-    """Run the lockwait module and return the frames it hands to the AI
-    analysis, by chart title."""
-    module = importlib.import_module('pg_statviz.modules.lockwait')
-    frames = {}
-    monkeypatch.setattr(module, 'run_chart_analysis',
-                        lambda sections, ai, df, title, **kwargs:
-                        frames.update({title: df}))
-    module.lockwait(conn=FakeConn({'lockwait': rows, 'conf': [{'conf': {}}]}),
-                    info={'hostname': 'testhost'}, outputdir=str(tmp_path),
-                    ai='claude')
-    return frames
+    return ai_frames(lockwait, {'lockwait': rows}, monkeypatch, tmp_path)
 
 
 def test_lockwait_charts_waits_and_overflows_per_minute(monkeypatch,
