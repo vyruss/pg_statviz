@@ -244,13 +244,14 @@ def write_module_report(output_path, title: str, subtitle: str,
 # Cross-module index report
 # ---------------------------------------------------------------------------
 
-# Match per-section: <h2>title</h2> ... [VERDICT] ... summary up to </p>.
-# Captures the title, verdict tag, and the analysis paragraph as raw HTML
-# (which is then tag-stripped to a plain-text summary): the rest of the
-# tag's paragraph, or the next paragraph when the tag is a paragraph alone.
+# Match within one section: <h2>title</h2> ... [VERDICT] ... summary.
+# Captures the title, verdict tag, and the summary as raw HTML (which is
+# then tag-stripped to plain text): the rest of the tag's paragraph, or the
+# next paragraph or list when the tag is a paragraph alone, or nothing.
 _VERDICT_RE = re.compile(
     r'<h2>([^<]+)</h2>.*?'
-    r'\[(HEALTHY|WARNING|CRITICAL)\](?:</span>)?(?:</p>\s*<p>)?\s*(.+?)</p>',
+    r'\[(HEALTHY|WARNING|CRITICAL)\](?:</span>)?(?:</p>)?\s*'
+    r'(.*?)(?:</p>|</ul>|</ol>|</div>)',
     re.DOTALL,
 )
 _HTML_TAG_RE = re.compile(r'<[^>]+>')
@@ -275,7 +276,10 @@ def _scan_module_reports(outputdir, info, port, exclude_basenames=()):
             content = path.read_text(encoding='utf-8')
         except OSError:
             continue
-        for m in _VERDICT_RE.finditer(content):
+        for section in content.split('<section>')[1:]:
+            m = _VERDICT_RE.search(section)
+            if not m:
+                continue
             title = html.unescape(m.group(1)).strip()
             verdict = m.group(2).upper()
             raw = _HTML_TAG_RE.sub('', m.group(3))

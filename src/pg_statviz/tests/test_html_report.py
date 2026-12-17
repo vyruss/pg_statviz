@@ -138,20 +138,26 @@ def test_finalize_module_report_handles_socket_dir_hostname():
         assert os.path.exists(expected)
 
 
-def test_scan_module_reports_reads_the_summary_after_each_verdict():
-    # The tag is bold or plain, and on the reason's line or its own paragraph
-    tags = ['**[WARNING]** ', '[WARNING]\n', '**[WARNING]**\n\n',
-            '[WARNING]\n\n']
+def test_scan_module_reports_reads_each_sections_summary_after_its_verdict():
+    # The tag is bold or plain, on the reason's line or its own paragraph,
+    # followed by a list, or followed by nothing
+    analyses = [('**[WARNING]** Reason.', 'Reason.'),
+                ('[WARNING]\nReason.', 'Reason.'),
+                ('**[WARNING]**\n\nReason.', 'Reason.'),
+                ('[WARNING]\n\nReason.', 'Reason.'),
+                ('**[WARNING]**\n\n- item', 'item'),
+                ('**[WARNING]**', '')]
     with tempfile.TemporaryDirectory() as d:
         finalize_module_report(
             d, {'hostname': 'localhost'}, '5432', 'buf',
             sections=[{'title': f'T{i}', 'image_basename': 'a.png',
-                       'analysis_md': f'{tag}Reason {i}.'}
-                      for i, tag in enumerate(tags)])
-        assert ([(s['verdict'], s['summary'])
+                       'analysis_md': md}
+                      for i, (md, _) in enumerate(analyses)])
+        assert ([(s['title'], s['verdict'], s['summary'])
                  for s in _scan_module_reports(d, {'hostname': 'localhost'},
                                                '5432')]
-                == [('WARNING', f'Reason {i}.') for i in range(len(tags))])
+                == [(f'T{i}', 'WARNING', summary)
+                    for i, (_, summary) in enumerate(analyses)])
 
 
 def test_finalize_module_report_noop_on_empty_sections():
