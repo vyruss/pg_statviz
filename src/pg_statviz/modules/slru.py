@@ -9,6 +9,7 @@ __license__ = "PostgreSQL License"
 import argparse
 import getpass
 import logging
+import math
 from argh.decorators import arg
 from matplotlib.pyplot import close as mpclose
 from pandas import DataFrame
@@ -81,6 +82,7 @@ def slru(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
     hits = calc_counters(slru_stats, 'blks_hit')
     reads = calc_counters(slru_stats, 'blks_read')
     hit_ratios = calc_hit_ratios(hits, reads)
+    colours = {name: f"C{i}" for i, name in enumerate(hits)}
     reads = {name: values for name, values in reads.items() if any(values)}
 
     # Plot SLRU hit ratios and reads
@@ -90,7 +92,7 @@ def slru(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
 
     # Plot SLRU hit ratios
     splt1.set_title("SLRU cache hit ratio")
-    plot_slrus(splt1, hit_ratios, tstamps)
+    plot_slrus(splt1, hit_ratios, tstamps, colours)
     splt1.set_xlabel("Timestamp", fontweight='semibold')
     splt1.set_ylabel("Hit ratio (%)", fontweight='semibold')
     splt1.set_ylim(0, 100)
@@ -98,7 +100,7 @@ def slru(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
 
     # Plot SLRU reads
     splt2.set_title("SLRU block reads")
-    plot_slrus(splt2, reads, tstamps)
+    plot_slrus(splt2, reads, tstamps, colours)
     splt2.set_xlabel("Timestamp", fontweight='semibold')
     splt2.set_ylabel("Blocks read", fontweight='semibold')
     splt2.set_ylim(bottom=0)
@@ -140,35 +142,43 @@ def calc_counters(slru_stats, field):
     counters = {}
     for i, entries in enumerate(slru_stats):
         for entry in entries or []:
-            counters.setdefault(entry['name'], [0] * len(slru_stats))
+            if entry['name'] not in counters:
+                counters[entry['name']] = [0] * len(slru_stats)
             counters[entry['name']][i] = entry[field]
     return counters
 
 
-# Hit ratio in each snapshot of every SLRU that was hit or read, 0 where it
-# has had no hits or reads
+# Fewer hits and reads than this since the last stats reset give no
+# meaningful hit ratio
+MIN_ACCESSES = 1000
+
+
+# Hit ratio in each snapshot of every SLRU that had enough hits and reads for
+# one in any snapshot, NaN where it had fewer than MIN_ACCESSES
 def calc_hit_ratios(hits, reads):
     ratios = {}
     for name in hits:
-        if any(hits[name]) or any(reads[name]):
-            ratios[name] = [h / (h + r) * 100 if h + r else 0
-                            for h, r in zip(hits[name], reads[name])]
+        values = [h / (h + r) * 100 if h + r >= MIN_ACCESSES else math.nan
+                  for h, r in zip(hits[name], reads[name])]
+        if not all(math.isnan(v) for v in values):
+            ratios[name] = values
     return ratios
 
 
-# Plot each SLRU, averaged into buckets when there are too many snapshots
-def plot_slrus(splt, series, tstamps):
+# Plot each SLRU in its colour, averaged into buckets when there are too many
+# snapshots
+def plot_slrus(splt, series, tstamps, colours):
     frame = DataFrame(data=series, index=tstamps, copy=False)
     if len(tstamps) > plot.MAX_POINTS:
         q = str(round((tstamps[-1] - tstamps[0]).total_seconds()
                       / plot.MAX_POINTS, 2))
         frame = frame.resample(q + "s").mean()
     for name in frame.columns:
-        splt.plot(frame.index, frame[name], label=name)
+        splt.plot(frame.index, frame[name], label=name, color=colours[name])
 
 
 # Build a flattened DataFrame of SLRU hit ratios and reads for AI analysis.
-# Every SLRU that was read also has a hit ratio.
+# SLRUs with too few hits and reads for a hit ratio are left out.
 def build_slru_dataframe(hit_ratios, reads, tstamps):
     data = {}
     for name in hit_ratios:

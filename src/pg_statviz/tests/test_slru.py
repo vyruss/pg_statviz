@@ -1,5 +1,8 @@
+import numpy
+import time
 from datetime import datetime, timedelta
 from matplotlib import pyplot
+from matplotlib.colors import to_hex
 from pg_statviz.modules import slru
 from pg_statviz.modules.slru import (build_slru_dataframe, calc_counters,
                                      calc_hit_ratios)
@@ -24,12 +27,23 @@ def test_calc_counters_has_a_value_per_snapshot_for_each_slru():
                                                 'Subtrans': [0, 0, 0]}
 
 
-def test_calc_hit_ratios_keeps_every_slru_that_was_hit_or_read():
-    # Subtrans is read but never hit, MultiXact is neither
-    hits = {'Xact': [90, 100], 'Subtrans': [0, 0], 'MultiXact': [0, 0]}
-    reads = {'Xact': [10, 0], 'Subtrans': [0, 4], 'MultiXact': [0, 0]}
-    assert calc_hit_ratios(hits, reads) == {'Xact': [90.0, 100.0],
-                                            'Subtrans': [0, 0]}
+def test_calc_counters_takes_linear_time_in_the_snapshots():
+    stats = [[entry(f'SLRU{n}', i, 0) for n in range(8)]
+             for i in range(20000)]
+    start = time.perf_counter()
+    calc_counters(stats, 'blks_hit')
+    assert time.perf_counter() - start < 1
+
+
+def test_calc_hit_ratios_needs_enough_hits_and_reads_for_a_ratio():
+    # Xact has too few accesses in the first snapshot, Subtrans is read but
+    # never hit and not accessed at all in the first snapshot, and MultiXact
+    # is only accessed a handful of times
+    hits = {'Xact': [90, 1900], 'Subtrans': [0, 0], 'MultiXact': [0, 0]}
+    reads = {'Xact': [10, 100], 'Subtrans': [0, 1000], 'MultiXact': [0, 4]}
+    numpy.testing.assert_equal(calc_hit_ratios(hits, reads),
+                               {'Xact': [numpy.nan, 95.0],
+                                'Subtrans': [numpy.nan, 0.0]})
 
 
 def test_build_slru_dataframe_has_hit_ratio_and_read_columns():
@@ -40,14 +54,15 @@ def test_build_slru_dataframe_has_hit_ratio_and_read_columns():
     assert list(df['Subtrans_hit_ratio']) == [0, 0]
 
 
-def charted(rows, monkeypatch, tmp_path):
+def charted(rows, monkeypatch, tmp_path,
+            get=lambda line: list(line.get_ydata())):
     """Run the slru module and return the lines on each panel of its chart,
-    by label."""
+    by label: their values, or what get returns for each line."""
     panels = []
 
     def close(figs):
         for axes in pyplot.gcf().axes:
-            panels.append({line.get_label(): list(line.get_ydata())
+            panels.append({line.get_label(): get(line)
                            for line in axes.get_lines()})
     monkeypatch.setattr(slru, 'mpclose', close)
     slru.slru(conn=FakeConn({'slru': rows, 'conf': [{'conf': {}}]}),
@@ -58,12 +73,46 @@ def charted(rows, monkeypatch, tmp_path):
 def test_slru_charts_the_hit_ratio_of_an_slru_read_but_never_hit(monkeypatch,
                                                                  tmp_path):
     # SLRUs whose counters are all zero are not stored
-    rows = [{'slru_stats': [entry('Xact', 90, 10)],
+    rows = [{'slru_stats': [entry('Xact', 900, 100)],
              'snapshot_tstamp': tstamps[0]},
-            {'slru_stats': [entry('Xact', 100, 0), entry('Subtrans', 0, 4)],
+            {'slru_stats': [entry('Xact', 1000, 0),
+                            entry('Subtrans', 0, 1000)],
              'snapshot_tstamp': tstamps[1]}]
     hit_ratios = charted(rows, monkeypatch, tmp_path)[0]
     assert list(hit_ratios) == ['Xact', 'Subtrans']
+
+
+def test_slru_charts_no_hit_ratio_where_an_slru_was_neither_hit_nor_read(
+        monkeypatch, tmp_path):
+    # Subtrans has no hits or reads in the first snapshot, so is not stored
+    rows = [{'slru_stats': [entry('Xact', 900, 100)],
+             'snapshot_tstamp': tstamps[0]},
+            {'slru_stats': [entry('Xact', 1000, 0),
+                            entry('Subtrans', 1000, 0)],
+             'snapshot_tstamp': tstamps[1]}]
+    hit_ratios = charted(rows, monkeypatch, tmp_path)[0]
+    numpy.testing.assert_equal(hit_ratios['Subtrans'], [numpy.nan, 100.0])
+
+
+def test_slru_charts_no_hit_ratio_from_a_handful_of_accesses(monkeypatch,
+                                                             tmp_path):
+    rows = [{'slru_stats': [entry('Xact', 900, 100),
+                            entry('MultiXactOffset', 0, 4)],
+             'snapshot_tstamp': t} for t in tstamps]
+    hit_ratios, reads = charted(rows, monkeypatch, tmp_path)
+    assert list(hit_ratios) == ['Xact']
+    assert list(reads) == ['Xact', 'MultiXactOffset']
+
+
+def test_slru_charts_each_slru_in_the_same_colour_on_both_panels(
+        monkeypatch, tmp_path):
+    # Xact is hit but never read, so is only on the hit ratio panel
+    rows = [{'slru_stats': [entry('Xact', 1000, 0),
+                            entry('Subtrans', 900, 100)],
+             'snapshot_tstamp': t} for t in tstamps]
+    hit_ratios, reads = charted(rows, monkeypatch, tmp_path,
+                                lambda line: to_hex(line.get_color()))
+    assert hit_ratios['Subtrans'] == reads['Subtrans']
 
 
 def test_slru_downsampling_averages_cumulative_reads(monkeypatch, tmp_path):

@@ -1,5 +1,6 @@
 import logging
 import numpy
+import time
 from datetime import datetime, timedelta
 from matplotlib import pyplot
 from pg_statviz.modules import repl
@@ -55,6 +56,14 @@ def test_calc_series_is_nan_where_standbys_sharing_a_name_have_no_address():
     numpy.testing.assert_equal(
         calc_series(stats, 'application_name', 'lag_bytes'),
         {'walreceiver': [100, nan, 300]})
+
+
+def test_calc_series_takes_linear_time_in_the_snapshots():
+    stats = [[standby(f'standby{n}', i) for n in range(8)]
+             for i in range(20000)]
+    start = time.perf_counter()
+    calc_series(stats, 'application_name', 'lag_bytes')
+    assert time.perf_counter() - start < 1
 
 
 def test_build_repl_dataframe_has_a_column_per_standby_and_slot():

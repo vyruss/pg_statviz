@@ -98,21 +98,11 @@ def md_to_html(md: str) -> str:
 
     body = '\n'.join(out)
 
-    # Promote status badges AFTER inline rendering (bold has already become
-    # <strong>). Doing this here rather than pre-pass keeps the match simple.
-    body = body.replace(
-        '<strong>[HEALTHY]</strong>',
-        '<span class="status healthy">[HEALTHY]</span>',
-    )
-    body = body.replace(
-        '<strong>[WARNING]</strong>',
-        '<span class="status warning">[WARNING]</span>',
-    )
-    body = body.replace(
-        '<strong>[CRITICAL]</strong>',
-        '<span class="status critical">[CRITICAL]</span>',
-    )
-    return body
+    # Promote status tags to badges AFTER inline rendering (bold has already
+    # become <strong>): a bold tag anywhere, or a plain tag that is a whole
+    # paragraph.
+    return _STATUS_TAG_RE.sub(
+        lambda m: _verdict_badge(m.group(1) or m.group(2)), body)
 
 
 # ---------------------------------------------------------------------------
@@ -263,6 +253,9 @@ _VERDICT_RE = re.compile(
     re.DOTALL,
 )
 _HTML_TAG_RE = re.compile(r'<[^>]+>')
+_STATUS_TAG_RE = re.compile(
+    r'<strong>\[(HEALTHY|WARNING|CRITICAL)\]</strong>'
+    r'|(?<=<p>)\[(HEALTHY|WARNING|CRITICAL)\](?=</p>)')
 
 
 def _scan_module_reports(outputdir, info, port, exclude_basenames=()):

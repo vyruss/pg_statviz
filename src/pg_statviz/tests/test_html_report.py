@@ -21,6 +21,15 @@ def test_md_to_html_warning_badge():
             in md_to_html("**[WARNING]**"))
 
 
+def test_md_to_html_badge_for_a_tag_without_bold_on_its_own_line():
+    assert ('<span class="status healthy">[HEALTHY]</span>'
+            in md_to_html("[HEALTHY]\n\nAll good."))
+
+
+def test_md_to_html_no_badge_for_a_tag_inside_a_sentence():
+    assert 'class="status' not in md_to_html("Stays [HEALTHY] throughout.")
+
+
 def test_md_to_html_bold_and_italic():
     h = md_to_html("Some **bold** and *italic* text.")
     assert "<strong>bold</strong>" in h

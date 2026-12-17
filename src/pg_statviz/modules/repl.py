@@ -161,7 +161,8 @@ def calc_series(stats, name, field):
             label = entry[name]
             if label in shared and entry.get('client_addr'):
                 label = f"{label} ({entry['client_addr']})"
-            values.setdefault(label, [0] * len(stats))
+            if label not in values:
+                values[label] = [0] * len(stats)
             values[label][i] = (numpy.nan if label in seen
                                 else entry[field] or 0)
             seen.add(label)
