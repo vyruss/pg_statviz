@@ -83,9 +83,9 @@ def repl(*, dbname=getpass.getuser(), host="/var/run/postgresql", port="5432",
     lags = calc_series(standby_lag, 'application_name', 'lag_bytes')
     for sb, values in lags.items():
         if numpy.isnan(values).any():
-            _logger.warning(f"Standbys named {sb} cannot be told apart in "
-                            "snapshots without their addresses, so their "
-                            "lag has gaps there")
+            _logger.warning(f"Standbys named {sb} cannot be told apart, so "
+                            "their lag has gaps: give each standby its own "
+                            "application_name")
 
     # Leave out standbys that never lag and slots that never retain WAL
     lags = {sb: values for sb, values in lags.items()

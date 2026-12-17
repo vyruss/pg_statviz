@@ -98,5 +98,6 @@ def test_repl_charts_shared_names_by_address_and_warns_where_it_cannot(
     assert list(frame.columns) == ['walreceiver_lag_bytes',
                                    'walreceiver (192.0.2.1)_lag_bytes',
                                    'walreceiver (192.0.2.2)_lag_bytes']
-    assert any('walreceiver' in r.getMessage() for r in caplog.records
-               if r.levelno == logging.WARNING)
+    assert any('walreceiver' in r.getMessage()
+               and 'application_name' in r.getMessage()
+               for r in caplog.records if r.levelno == logging.WARNING)
