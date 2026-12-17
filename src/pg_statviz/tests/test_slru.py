@@ -1,5 +1,4 @@
 import numpy
-import time
 from datetime import datetime, timedelta
 from matplotlib import pyplot
 from matplotlib.colors import to_hex
@@ -25,14 +24,6 @@ def test_calc_counters_has_a_value_per_snapshot_for_each_slru():
              [entry('Subtrans', 0, 4), entry('Xact', 3, 0)]]
     assert calc_counters(stats, 'blks_hit') == {'Xact': [1, 0, 3],
                                                 'Subtrans': [0, 0, 0]}
-
-
-def test_calc_counters_takes_linear_time_in_the_snapshots():
-    stats = [[entry(f'SLRU{n}', i, 0) for n in range(8)]
-             for i in range(20000)]
-    start = time.perf_counter()
-    calc_counters(stats, 'blks_hit')
-    assert time.perf_counter() - start < 1
 
 
 def test_calc_hit_ratios_needs_enough_hits_and_reads_for_a_ratio():

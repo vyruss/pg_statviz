@@ -246,10 +246,11 @@ def write_module_report(output_path, title: str, subtitle: str,
 
 # Match per-section: <h2>title</h2> ... [VERDICT] ... summary up to </p>.
 # Captures the title, verdict tag, and the analysis paragraph as raw HTML
-# (which is then tag-stripped to a plain-text summary).
+# (which is then tag-stripped to a plain-text summary): the rest of the
+# tag's paragraph, or the next paragraph when the tag is a paragraph alone.
 _VERDICT_RE = re.compile(
     r'<h2>([^<]+)</h2>.*?'
-    r'\[(HEALTHY|WARNING|CRITICAL)\]\s*(.+?)</p>',
+    r'\[(HEALTHY|WARNING|CRITICAL)\](?:</span>)?(?:</p>\s*<p>)?\s*(.+?)</p>',
     re.DOTALL,
 )
 _HTML_TAG_RE = re.compile(r'<[^>]+>')

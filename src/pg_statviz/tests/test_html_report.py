@@ -1,7 +1,8 @@
 import os
 import tempfile
 from pg_statviz.libs.html_report import (
-    md_to_html, finalize_module_report, output_prefix, write_module_report)
+    _scan_module_reports, md_to_html, finalize_module_report, output_prefix,
+    write_module_report)
 
 
 def test_output_prefix_names_the_host_and_port_in_the_output_directory():
@@ -135,6 +136,22 @@ def test_finalize_module_report_handles_socket_dir_hostname():
         expected = os.path.join(
             d, 'pg_statviz_-var-run-postgresql_5432_buf.html')
         assert os.path.exists(expected)
+
+
+def test_scan_module_reports_reads_the_summary_after_each_verdict():
+    # The tag is bold or plain, and on the reason's line or its own paragraph
+    tags = ['**[WARNING]** ', '[WARNING]\n', '**[WARNING]**\n\n',
+            '[WARNING]\n\n']
+    with tempfile.TemporaryDirectory() as d:
+        finalize_module_report(
+            d, {'hostname': 'localhost'}, '5432', 'buf',
+            sections=[{'title': f'T{i}', 'image_basename': 'a.png',
+                       'analysis_md': f'{tag}Reason {i}.'}
+                      for i, tag in enumerate(tags)])
+        assert ([(s['verdict'], s['summary'])
+                 for s in _scan_module_reports(d, {'hostname': 'localhost'},
+                                               '5432')]
+                == [('WARNING', f'Reason {i}.') for i in range(len(tags))])
 
 
 def test_finalize_module_report_noop_on_empty_sections():

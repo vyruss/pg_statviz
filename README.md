@@ -324,6 +324,8 @@ includes:
 
 - The captured PostgreSQL version and role (primary/standby) and the hostname,
   so suggestions can be tailored to your actual server.
+- The standby and replication slot names on the replication chart, with each
+  standby's address where two standbys share an `application_name`.
 - The relevant `pg_settings` snapshot for the chart in question (e.g.
   `shared_buffers` and `bgwriter_*` for buffer charts, `checkpoint_*` and
   `max_wal_size` for checkpoint charts), so the advice is grounded in your
